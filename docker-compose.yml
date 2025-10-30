@@ -1,24 +1,40 @@
 services:
   app:
     build: .
+    container_name: payment-orchestrator
+    restart: unless-stopped
     ports:
-      - "4000:4000"
-    environment:
-      - NODE_ENV=development
-      - MONGODB_URI=mongodb://mongo:27017/payment-orchestrator
+      - "4001:4001"
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules
     depends_on:
       - mongo
-    command: npm run dev
+    environment:
+      - NODE_ENV=development
+      - PORT=4001
+      - MONGODB_URI=mongodb://mongo:27017/payment-orchestrator
+      - WALLET_ADDRESS=https://ilp.interledger-test.dev/angeel
+      - KEY_ID=bfcd3a80-19de-4187-b0bc-0a7fdb759d2e
+      - PRIVATE_KEY_PATH=./private.key
+      - DEFAULT_REDIRECTO_URI=http://localhost:4001/callback
+    networks:
+      - payment-network
 
   mongo:
-    image: mongo:5.0
+    image: mongo:latest
+    container_name: payment-mongodb
+    restart: unless-stopped
     ports:
       - "27017:27017"
     volumes:
-      - mongo-data:/data/db
+      - mongodb-data:/data/db
+    networks:
+      - payment-network
+
+networks:
+  payment-network:
+    driver: bridge
 
 volumes:
-  mongo-data:
+  mongodb-data:

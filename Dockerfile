@@ -1,20 +1,19 @@
-FROM node:25-alpine
+FROM node:24-alpine
 
+WORKDIR /usr/src/app
 
-RUN mkdir -p /home/node/app/node_modules && chown -R node:node /home/node/app
-
-WORKDIR /home/node/app
-
+# Copia solo el package.json para cachear las dependencias
 COPY package*.json ./
 
-USER node
-
-
+# Instala TODAS las dependencias (incluyendo nodemon de dev)
 RUN npm install
 
-COPY --chown=node:node . .
+# -----------------------------------------------------------
+# ¡NO COPIES EL CÓDIGO FUENTE AQUÍ! (sin 'COPY . .')
+# El código se montará a través de un volumen de docker-compose
+# -----------------------------------------------------------
 
+EXPOSE 4001
 
-EXPOSE 4000
-
-CMD ["npm", "start"]
+# El comando por defecto ahora será correr el script 'dev'
+CMD ["npm", "run", "dev"]
