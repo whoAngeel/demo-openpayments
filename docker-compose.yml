@@ -17,7 +17,7 @@ services:
       - WALLET_ADDRESS=https://ilp.interledger-test.dev/angeel
       - KEY_ID=bfcd3a80-19de-4187-b0bc-0a7fdb759d2e
       - PRIVATE_KEY_PATH=./private.key
-      - DEFAULT_REDIRECTO_URI=http://localhost:4001/callback
+      - DEFAULT_REDIRECT_URI=http://localhost:4001/callback/authorize-callback
     networks:
       - payment-network
 

@@ -1,5 +1,6 @@
 import openPaymentsService from "../services/open.payments.service.js";
 import testService from "../services/test.service.js";
+import transactionService from "../services/transaction.service.js";
 import { logger } from "../util/logger.js";
 
 /**
@@ -286,6 +287,174 @@ export const checkWalletInfo = async (req, res, next) => {
       },
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Prueba el modo de servicio (no interactivo)
+ * @param {Object} req - Objeto de solicitud
+ * @param {Object} res - Objeto de respuesta
+ * @param {Function} next - Función next
+ */
+export const testServiceMode = async (req, res, next) => {
+  try {
+    const { senderWalletAddress, receiverWalletAddress, amount } = req.body;
+
+    if (!senderWalletAddress || !receiverWalletAddress || !amount) {
+      throw new AppError("Faltan datos requeridos para la prueba", 400);
+    }
+
+    // Procesar el objeto amount correctamente
+    let amountObj;
+
+    // Si amount es un string, asumimos que es el value directamente
+    if (typeof amount === "string") {
+      amountObj = {
+        value: amount,
+        assetCode: req.body.assetCode || "MXN",
+        assetScale: req.body.assetScale || 2,
+      };
+    }
+    // Si amount es un objeto, verificamos que tenga la estructura correcta
+    else if (typeof amount === "object" && amount !== null) {
+      amountObj = {
+        value: amount.value || "0",
+        assetCode: amount.assetCode || req.body.assetCode || "MXN",
+        assetScale: amount.assetScale || req.body.assetScale || 2,
+      };
+    } else {
+      throw new AppError("Formato de monto inválido", 400);
+    }
+
+    logger.debug(`Objeto de monto procesado: ${JSON.stringify(amountObj)}`);
+
+    // 1. Iniciar transacción
+    const transaction = await transactionService.initiateTransaction({
+      senderWalletAddress,
+      receiverWalletAddress,
+      amount: amountObj,
+      metadata: {
+        description: "Prueba en modo servicio (no interactivo)",
+      },
+    });
+
+    // 2. Intentar usar el modo de servicio
+    try {
+      const grantResult = await openPaymentsService.requestServiceModeGrant(
+        senderWalletAddress,
+        receiverWalletAddress
+      );
+
+      // Si llegamos aquí, el modo servicio funcionó
+      res.json({
+        status: "success",
+        message: "Prueba en modo servicio exitosa",
+        data: {
+          transactionId: transaction.transactionId,
+          grantId: grantResult.id,
+          hasToken: !!grantResult.access_token?.value,
+          note: "El servidor de autenticación permitió acceso sin interacción del usuario",
+        },
+      });
+    } catch (grantError) {
+      // El modo servicio no funcionó
+      res.status(400).json({
+        status: "error",
+        message:
+          "El modo servicio no está disponible para este servidor de autenticación",
+        error: grantError.message,
+        data: {
+          transactionId: transaction.transactionId,
+          note: "Este servidor requiere interacción del usuario, debes usar el flujo interactivo",
+        },
+      });
+    }
+  } catch (error) {
+    logger.error(`Error en prueba de modo servicio: ${error.message}`);
+    next(error);
+  }
+};
+
+/**
+ * Inicia un flujo de pago completo (solo para pruebas)
+ * @param {Object} req - Objeto de solicitud
+ * @param {Object} res - Objeto de respuesta
+ * @param {Function} next - Función next
+ */
+export const startPaymentFlow = async (req, res, next) => {
+  try {
+    const { senderWalletAddress, receiverWalletAddress, amount } = req.body;
+
+    if (!senderWalletAddress || !receiverWalletAddress || !amount) {
+      throw new AppError("Faltan datos requeridos para la transacción", 400);
+    }
+
+    // 1. Iniciar transacción
+    logger.info("Iniciando transacción de prueba");
+
+    // Verificar el formato del monto y convertirlo al formato correcto
+    let amountObj;
+
+    // Si amount es un string, asumimos que es el value directamente
+    if (typeof amount === "string") {
+      amountObj = {
+        value: amount,
+        assetCode: req.body.assetCode || "MXN",
+        assetScale: req.body.assetScale || 2,
+      };
+    }
+    // Si amount es un objeto, verificamos que tenga la estructura correcta
+    else if (typeof amount === "object" && amount !== null) {
+      amountObj = {
+        value: amount.value || "0",
+        assetCode: amount.assetCode || req.body.assetCode || "MXN",
+        assetScale: amount.assetScale || req.body.assetScale || 2,
+      };
+    } else {
+      throw new AppError("Formato de monto inválido", 400);
+    }
+
+    logger.debug(`Objeto de monto procesado: ${JSON.stringify(amountObj)}`);
+
+    const transaction = await transactionService.initiateTransaction({
+      senderWalletAddress,
+      receiverWalletAddress,
+      amount: amountObj,
+      metadata: {
+        description: req.body.description || "Pago de prueba",
+        externalRef: req.body.externalRef,
+      },
+    });
+
+    // 2. Construir la URL de callback para incluir el transaction_id
+    const baseCallbackUrl =
+      process.env.DEFAULT_REDIRECT_URI ||
+      "http://localhost:4001/authorize-callback";
+
+    const callbackUrl = `${baseCallbackUrl}?transaction_id=${transaction.transactionId}`;
+
+    // 3. Solicitar grant
+    const grantResult = await transactionService.requestTransactionGrant(
+      transaction.transactionId,
+      { redirectUri: callbackUrl }
+    );
+
+    // 4. Devolver la información para pruebas
+    res.json({
+      status: "success",
+      message: "Transacción iniciada exitosamente",
+      data: {
+        transactionId: transaction.transactionId,
+        status: transaction.status,
+        // Incluir la URL de interacción para que el usuario pueda autorizar manualmente
+        authorizationUrl: grantResult.grantRequest.interact?.redirect || null,
+        callbackUrl: callbackUrl,
+        note: "Para completar la prueba, navega a la URL de autorización en un navegador",
+      },
+    });
+  } catch (error) {
+    logger.error(`Error al iniciar flujo de prueba: ${error.message}`);
     next(error);
   }
 };

@@ -124,9 +124,9 @@ class OpenPaymentsService {
       // url: walletAddressUrl,
       // });
 
-      logger.debug(
-        `${walletAddressUrl}: ${JSON.stringify(walletInfo, null, 2)}`
-      );
+      // logger.debug(
+      //   `${walletAddressUrl}: ${JSON.stringify(walletInfo, null, 2)}`
+      // );
 
       return walletInfo;
     } catch (error) {
@@ -158,25 +158,48 @@ class OpenPaymentsService {
       const senderUrl = convertPaymentPointerToUrl(senderWalletAddress);
       const receiverUrl = convertPaymentPointerToUrl(receiverWalletAddress);
 
-      // obtenemos la informacion de la billetera del remitente
+      // Obtenemos la información de la billetera del remitente
       const walletInfo = await this.getWalletAddressInfo(senderUrl);
 
+      // Verificar que la información sea correcta
+      logger.debug(`Wallet Info: ${JSON.stringify(walletInfo, null, 2)}`);
+
       if (!walletInfo.outgoingPayments) {
+        logger.info("Billetera sin outgoingPayments explícito, creando url");
+        walletInfo.outgoingPayments = {
+          url: `${walletInfo.resourceServer}/outgoing-payments`,
+        };
+      }
+
+      // Crear identificadores únicos
+      const nonce = v4();
+      const clientNonce = v4();
+
+      // Construir la información de redirección
+      const redirectUri =
+        redirectInfo.redirectUri || process.env.DEFAULT_REDIRECT_URI;
+
+      const baseRedirectUri =
+        redirectInfo.redirectUri || process.env.DEFAULT_REDIRECT_URI;
+      if (!baseRedirectUri) {
         throw new AppError(
-          "La billetera del remitente no soporta pagos salientes",
+          "No se ha configurado una URI de redirección (DEFAULT_REDIRECT_URI)",
           400
         );
       }
 
-      // crear identificador unicos
-      const nonce = v4();
-      const clientNonce = v4();
+      logger.debug(`Requesting grant with redirect URI: ${baseRedirectUri}`);
 
-      // construir la infromacion de redirecion
-      const redirectUri =
-        redirectInfo.redirectUri || process.env.DEFAULT_REDIRECT_URI;
+      const interactObject = {
+        start: {
+          redirect: redirectUri,
+        },
+        finish: {
+          method: "redirect",
+        },
+      };
 
-      // solicitar el grant
+      // Solicitar el grant
       const grantRequest = await client.grant.request({
         url: walletInfo.authServer,
         access: [
@@ -188,21 +211,22 @@ class OpenPaymentsService {
               : `${walletInfo.resourceServer}/outgoing-payments`,
           },
         ],
-        interactive: {
-          start: {
-            redirect: redirectUri,
-          },
-        },
+        interactive: true, // Indicar que es una solicitud interactiva
+        interact: interactObject, // Incluir objeto interact correctamente formateado
         client: senderUrl,
         nonce,
         clientNonce,
       });
 
+      // Imprimir la respuesta completa para depurar
+      logger.debug(`Grant response: ${JSON.stringify(grantRequest, null, 2)}`);
+
       logger.info(`Grant solicitado correctamente ${grantRequest.id}`);
       return grantRequest;
     } catch (error) {
       logger.error(
-        `Error al solicitar grant para pago saliente: ${error.message} `
+        `Error al solicitar grant para pago saliente: ${error.message} ` +
+          (error.stack ? `\nStack: ${error.stack}` : "")
       );
       throw new AppError(
         `Error al solicitar permiso para pago: ${error.message} `,
@@ -244,12 +268,11 @@ class OpenPaymentsService {
       );
     }
   }
-
   /**
    * Crea un pago saliente
    * @param {String} outgoingPaymentsUrl - URL del endpoint de pagos salientes
    * @param {String} accessToken - Token de acceso obtenido del Grant
-   * @param {String} receiverWalletAddress - Dirección de wallet del receptor
+   * @param {String} receiverWalletAddress - URL o payment pointer del receptor
    * @param {Object} amount - Detalles del monto
    * @param {Object} metadata - Metadatos opcionales del pago
    * @returns {Promise<Object>} - Detalles del pago creado
@@ -264,7 +287,41 @@ class OpenPaymentsService {
     try {
       const client = await this.initializeAuthenticatedClient();
 
+      // Convertir receiverWalletAddress a URL si es necesario
       const receiverUrl = convertPaymentPointerToUrl(receiverWalletAddress);
+
+      // Verificar si la URL del endpoint de pagos salientes está vacía o undefined
+      if (!outgoingPaymentsUrl) {
+        logger.warn(
+          "URL de outgoingPayments no proporcionada, intentando obtenerla de wallet info"
+        );
+
+        // Obtener información de la billetera del remitente para construir la URL
+        const senderWalletUrl = process.env.WALLET_ADDRESS;
+        if (!senderWalletUrl) {
+          throw new AppError(
+            "No se puede determinar la URL de pagos salientes y no hay WALLET_ADDRESS configurada",
+            500
+          );
+        }
+
+        const walletInfo = await this.getWalletAddressInfo(senderWalletUrl);
+
+        if (walletInfo.outgoingPayments) {
+          outgoingPaymentsUrl = walletInfo.outgoingPayments.url;
+        } else if (walletInfo.resourceServer) {
+          // Construir URL basada en resourceServer si no hay outgoingPayments
+          outgoingPaymentsUrl = `${walletInfo.resourceServer}/outgoing-payments`;
+          logger.info(
+            `URL de outgoingPayments construida: ${outgoingPaymentsUrl}`
+          );
+        } else {
+          throw new AppError(
+            "No se pudo determinar la URL de pagos salientes desde la información de wallet",
+            500
+          );
+        }
+      }
 
       // Crear el pago saliente
       const payment = await client.outgoingPayment.create({
@@ -350,6 +407,103 @@ class OpenPaymentsService {
     } catch (error) {
       logger.error(`Error al revocar token: ${error.message}`);
       throw new AppError(`Error al revocar el token: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Solicita un Grant para crear un pago saliente en modo "service"
+   * (Sin interacción del usuario, solo para pruebas o cuando tienes
+   * control total sobre el servidor de autenticación)
+   *
+   * @param {String} senderWalletAddress - Dirección de wallet del remitente
+   * @param {String} receiverWalletAddress - Dirección de wallet del receptor
+   * @returns {Promise<Object>} - Respuesta del Grant
+   */
+  async requestServiceModeGrant(senderWalletAddress, receiverWalletAddress) {
+    try {
+      const client = await this.initializeAuthenticatedClient();
+
+      const senderUrl = convertPaymentPointerToUrl(senderWalletAddress);
+      const receiverUrl = convertPaymentPointerToUrl(receiverWalletAddress);
+
+      // Obtener información de la billetera del remitente
+      const walletInfo = await this.getWalletAddressInfo(senderUrl);
+      logger.debug(`Wallet Info: ${JSON.stringify(walletInfo, null, 2)}`);
+
+      if (!walletInfo.outgoingPayments) {
+        logger.info("Billetera sin outgoingPayments explícito, creando url");
+        walletInfo.outgoingPayments = {
+          url: `${walletInfo.resourceServer}/outgoing-payments`,
+        };
+      }
+
+      // Crear identificadores únicos
+      const nonce = v4();
+      const clientNonce = v4();
+
+      // IMPORTANTE: Para el modo service, NO incluimos el campo 'interactive'
+      const grantRequest = await client.grant.request({
+        url: walletInfo.authServer,
+        access: [
+          {
+            type: "outgoing-payment",
+            actions: ["create", "read"],
+            identifier: walletInfo.outgoingPayments
+              ? walletInfo.outgoingPayments.url
+              : `${walletInfo.resourceServer}/outgoing-payments`,
+          },
+        ],
+        // No incluimos el campo 'interactive' para intentar un grant no interactivo
+        client: senderUrl,
+        nonce,
+        clientNonce,
+      });
+
+      logger.debug(`Grant response: ${JSON.stringify(grantRequest, null, 2)}`);
+
+      // Verificar si el grant fue otorgado directamente sin interacción
+      if (grantRequest.access_token && grantRequest.access_token.value) {
+        logger.info(
+          `Grant en modo servicio otorgado correctamente: ${grantRequest.id}`
+        );
+        return grantRequest;
+      } else if (grantRequest.continue) {
+        // Si hay un continue, intentamos continuar sin interact_ref
+        // (esto funciona solo en algunos servidores de auth en modo prueba)
+        try {
+          const finalizedGrant = await client.grant.continue(
+            {
+              url: grantRequest.continue.uri,
+              accessToken: grantRequest.continue.access_token?.value,
+            },
+            {}
+          );
+
+          logger.info(
+            `Grant continuado en modo servicio: ${finalizedGrant.id}`
+          );
+          return finalizedGrant;
+        } catch (continueError) {
+          logger.error(
+            `Error al continuar grant en modo servicio: ${continueError.message}`
+          );
+          throw new Error(
+            `El grant requiere interacción del usuario y no estamos en modo servicio: ${continueError.message}`
+          );
+        }
+      } else {
+        throw new Error(
+          "El grant requiere interacción del usuario y no estamos en modo servicio"
+        );
+      }
+    } catch (error) {
+      logger.error(
+        `Error al solicitar grant para pago saliente en modo servicio: ${error.message}`
+      );
+      throw new AppError(
+        `Error al solicitar permiso para pago: ${error.message}`,
+        500
+      );
     }
   }
 }

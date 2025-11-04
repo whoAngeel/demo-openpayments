@@ -75,50 +75,85 @@ class TransactionService {
     try {
       logger.info(`Solicitando grant para transaccion: ${transactionId}`);
 
-      // buscar la transaccion
+      // Buscar la transacción
       const transaction = await Transaction.findOne({ transactionId });
       if (!transaction) {
-        throw new AppError("Transaccion no encontrada", 400);
+        throw new AppError("Transaccion no encontrada", 404);
       }
-      // verificar ue la transaction este en estado creada
+
+      // Verificar que la transacción esté en estado creada
       if (transaction.status !== "CREATED") {
         throw new AppError(
-          `No se puede solicitar grant para una transaccion en estado ${transaction.status}`
+          `No se puede solicitar grant para una transaccion en estado ${transaction.status}`,
+          400
         );
       }
 
-      // solicitar el grant
-      const grantRequest =
-        await openPaymentsService.requestOutgoingPaymentGrant(
-          transaction.senderWalletAddress,
-          transaction.receiverWalletAddresss,
-          redirectInfo
+      // Construir la URL de callback para incluir el transaction_id
+      const baseRedirectUri =
+        redirectInfo.redirectUri || process.env.DEFAULT_REDIRECT_URI;
+      if (!baseRedirectUri) {
+        throw new AppError(
+          "No se ha configurado una URI de redirección (DEFAULT_REDIRECT_URI)",
+          400
         );
+      }
 
-      // actualizar la transaccion con la informacion del grant
-      transaction.grant = {
-        id: grantRequest.id,
-        continueUri: grantRequest.continue?.uri,
-        continueToken: grantRequest.continue?.access_token?.value,
-        interactUrl: grantRequest.interact?.redirect,
+      // Añadir el transaction_id como parámetro de consulta
+      const redirectUri = `${baseRedirectUri}?transaction_id=${transaction.transactionId}`;
+
+      // Solicitar el grant con la información de redirección actualizada
+      const grantResult = await openPaymentsService.requestOutgoingPaymentGrant(
+        transaction.senderWalletAddress,
+        transaction.receiverWalletAddresss,
+        { redirectUri }
+      );
+
+      logger.debug(
+        `GRANT REQUEST COMPLETO: ${JSON.stringify(grantResult, null, 2)}`
+      );
+
+      // Crear un objeto grant con los datos disponibles (no asumir estructura)
+      const grantData = {
+        id: grantResult.id,
       };
 
+      // Agregar las propiedades si existen
+      if (grantResult.interact && grantResult.interact.redirect) {
+        grantData.interactUrl = grantResult.interact.redirect;
+      }
+
+      if (grantResult.continue) {
+        grantData.continueUri = grantResult.continue.uri;
+
+        // Solo agregar el token si está disponible
+        if (
+          grantResult.continue.access_token &&
+          grantResult.continue.access_token.value
+        ) {
+          grantData.continueToken = grantResult.continue.access_token.value;
+        }
+      }
+
+      // Actualizar la transacción con la información del grant
+      transaction.grant = grantData;
       transaction.status = "GRANT_REQUESTED";
       await transaction.save();
 
       logger.info(
-        `grant solicitado para transaccion ${transactionId}: ${grantRequest.id}`
+        `Grant solicitado para transaccion ${transactionId}: ${grantResult.id}`
       );
+
       return {
         transaction,
-        grantRequest,
+        grantRequest: grantResult,
       };
     } catch (error) {
       logger.error(
         `Error al solicitar grant para transacción ${transactionId}: ${error.message}`
       );
 
-      // actualizar la transaccion con el error si existe
+      // Actualizar la transacción con el error si existe
       try {
         const transaction = await Transaction.findOne({ transactionId });
         if (transaction) {
@@ -134,13 +169,13 @@ class TransactionService {
           `Error adicional al actualizar estado de transaccion: ${dbError.message}`
         );
       }
+
       throw new AppError(
         `Error al solicitar permiso para la transaccion: ${error.message}`,
         500
       );
     }
   }
-
   /**
    * Continúa el proceso de Grant después de la autorización interactiva
    * @param {String} transactionId - ID de la transacción
